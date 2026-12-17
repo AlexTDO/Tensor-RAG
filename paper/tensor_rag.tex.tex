@@ -1,0 +1,326 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{graphicx}
+\usepackage{array}
+\usepackage{fancyhdr}
+\usepackage{hyperref}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\textit{Tensor-RAG}}
+\fancyhead[R]{\small\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+\begin{document}
+\thispagestyle{plain}
+
+\begin{center}
+    \rule{\linewidth}{2pt}\\[0.4cm]
+    {\LARGE\textsc{Tensor-RAG: Recuperação Multifatorial e Abstenção via Geometria Tensorial Aritmética}}\\[0.3cm]
+    \rule{\linewidth}{2pt}\\[0.6cm]
+    {\large\textbf{Alex Tito de Oliveira}}\\
+    \small Independent Researcher, Natal, RN, Brazil
+\end{center}
+\vspace{0.6cm}
+
+\begin{abstract}
+A Geração Aumentada por Recuperação (RAG) tradicional classifica documentos apenas por similaridade semântica, colapsando conteúdo, confiabilidade da fonte e utilidade operacional num único vetor. Como resultado, recuperadores baseados em vetores podem classificar em posições elevadas documentos não confiáveis ou inadequados à tarefa quando partilham sobreposição temática com a consulta. Apresentamos o \textbf{Tensor-RAG}, uma arquitetura de recuperação multifatorial que representa cada documento e consulta como um tensor de três fatores, $D = A \otimes B \otimes C$ e $Q = Q_A \otimes Q_B \otimes Q_C$, separando \emph{semântica} ($A$), \emph{proveniência} ($B$) e \emph{affordance} ($C$). Motivado pela perspetiva de custo planar da Geometria Tensorial Aritmética (ATG) \cite{openai2026atg}, o Tensor-RAG ordena candidatos por um custo aditivo que combina discrepâncias de cosseno ($d_A, d_C$) com uma penalidade assimétrica de proveniência ($d_B$), ponderada por um peso de affordance $w_C \ge 0$. Em $495$ questões válidas do HotpotQA (em $500$ amostradas) sob injeção adversarial de fonte, incorporar proveniência ($B$, com $w_C = 0.0$) melhora o Recall@2 em $+3.64\text{ pp}$ ($0.899 \to 0.935$) e o Recall@5 em $+0.40\text{ pp}$ ($0.983 \to 0.987$) sem degradar o recall em corpora limpos ($0.00\text{ pp}$). Num \emph{benchmark} controlado de Tool-Use ($500$ consultas em $5$ affordances com proveniência idêntica), ativar a correspondência de affordance ($w_C = 1.0$) melhora o Recall@1 em $+14.0\text{ pp}$ ($0.860 \to 1.000$) face a $w_C = 0.0$. Por fim, propomos um verificador de abstenção baseado em ATG regido por um limiar $\tau$ e pelo Custo Tensorial de Recuperação (TRC). Demonstramos calibração dependente da escala ($\tau = 1.2$ resultando em $0\%$ de recusa em consultas respondíveis do HotpotQA), deixando a validação empírica em \emph{benchmarks} de perguntas não respondíveis e propensas a alucinações (ex.: HaluEval) para trabalho futuro.
+
+\medskip
+\noindent\textbf{Palavras-chave:} Geração Aumentada por Recuperação, Geometria Tensorial Aritmética, Proveniência, Affordance de Ferramentas, Abstenção Seletiva
+\end{abstract}
+
+\section{Introdução}
+\label{sec:intro}
+
+A Geração Aumentada por Recuperação (RAG) tornou-se a arquitetura padrão para que LLMs utilizem conhecimento externo \cite{lewis2020rag}. Um sistema RAG típico projeta a consulta e os documentos no mesmo espaço, recupera os top-$k$ por similaridade de cosseno e gera a resposta condicionada nesses documentos. Apesar do seu sucesso, a RAG vetorial apresenta uma limitação estrutural: colapsa um documento inteiro num único ponto.
+
+Um documento não é uma coisa só. Ele codifica ao mesmo tempo \textit{o que} é dito (semântica), \textit{de onde} vem (proveniência, fonte, confiança, data) e \textit{para que serve} (affordance, tarefa, ferramenta). Quando estas três dimensões são achatadas num único vetor, a pontuação de recuperação mistura similaridade semântica com fiabilidade e utilidade. Isto explica duas falhas da RAG agêntica: recuperar um documento semelhante mas não confiável, e alucinar quando não existe documento relevante mas o sistema é forçado a recuperar algo. Como ilustrado na Figura~\ref{fig:single_vs_tensor}, achatar estas dimensões num único vetor perde a estrutura ao nível dos fatores que o Tensor-RAG preserva explicitamente.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\textwidth]{figure1.jpeg}
+    \caption{Comparação entre o colapso tradicional num único vetor na RAG densa e a representação tensorial proposta em três fatores ($D = A \otimes B \otimes C$, $Q = Q_A \otimes Q_B \otimes Q_C$), separando semântica ($A$), proveniência ($B$) e affordance de tarefa ($C$).}
+    \label{fig:single_vs_tensor}
+\end{figure}
+
+Propomos uma geometria diferente para a recuperação. Em vez de representar um documento como um vetor, representamo-lo como um \textit{tensor} com três fatores: $D = A \otimes B \otimes C$, onde $A$ é a semântica, $B$ é a proveniência e $C$ é a affordance. Colocamos os três fatores nos vértices de um triângulo equilátero de lado $1$, seguindo a estrutura da Geometria Tensorial Aritmética (ATG) \cite{openai2026atg}. Na ATG, um índice partilhado entre pontos no plano tem um custo igual a metade do perímetro do seu fecho convexo multiplicado por $\log_2(q)$. Para três vértices, isto resulta em $3/2$ por bit.
+
+Utilizamos a ATG como \textbf{motivação geométrica e analogia estrutural}, e não como prova formal de que a RAG num único vetor viola um teorema. A RAG num único vetor não tenta partilhar $n$ bits entre três vértices de um grafo; projeta texto em $\mathbb{R}^{384}$ e calcula a similaridade de cosseno. O que a ATG fornece é uma motivação fundamentada para separar três fatores em vez de os achatar, justificar um custo aditivo e justificar um limiar $\tau$ para recusa. O nosso custo operacional é uma soma ponderada multiplicada por uma constante $0.75$, o que por si só não altera a ordenação; o ganho vem da inclusão de $B$ e $C$, e não da constante.
+
+Transformamos esta motivação numa função prática de recuperação, o Tensor-RAG, que ordena documentos pelo custo motivado pela ATG em vez da similaridade de cosseno, e utiliza o custo como um \textit{verificador}: se o custo mínimo exceder um limiar, o agente recusa responder em vez de alucinar.
+
+As nossas contribuições são três:
+\begin{enumerate}
+    \item \textit{Conceptual:} Formalizamos a recuperação em RAG como um problema tensorial de três fatores, motivado pela geometria ATG.
+    \item \textit{Metodológica:} Introduzimos o Tensor-RAG, uma função de custo motivada pela ATG com mecanismo de recusa, dotada de um peso explícito $w_C$ para a affordance.
+    \item \textit{Empírica:} Mostramos no HotpotQA que a proveniência $B$ melhora o Recall@2 em $+3.64\text{ pp}$ sob injeção adversarial, e num \emph{benchmark} controlado de Tool-Use que a affordance $C$ melhora o Recall@1 em $+14.0\text{ pp}$ quando $C$ está ativa em comparação com desativada.
+\end{enumerate}
+
+\section{Trabalhos Relacionados}
+\label{sec:related_work}
+
+\textbf{Geração Aumentada por Recuperação.} A Geração Aumentada por Recuperação (RAG) \cite{lewis2020rag} combina recuperação densa de passagens com um gerador sequência-a-sequência para ancorar respostas em conhecimento externo. Trabalhos subsequentes reforçaram os \emph{pipelines} com recuperação híbrida léxica e densa, reordenação por \emph{cross-encoder}, decomposição de consultas, autocrítica iterativa \cite{asai2023selfrag} e rascunho especulativo \cite{wang2024speculative}. Contudo, estas abordagens mantêm em grande parte a similaridade semântica num único vetor como sinal principal de ordenação, em vez de separar conteúdo semântico de fiabilidade da fonte e utilidade da tarefa. O Tensor-RAG substitui a própria pontuação de ordenação por um custo motivado por geometria planar sobre fatores explícitos.
+
+\textbf{Recuperação Multivetorial.} Recuperadores de interação tardia como o ColBERT \cite{khattab2020colbert} representam documentos como conjuntos de \emph{embeddings} ao nível de \emph{token} pontuados com MaxSim, enquanto métodos como o MUVERA \cite{kalantidis2024muvera} comprimem representações multivetoriais em codificações de dimensão fixa para aumentar a eficiência. Apesar de multivetoriais, estes modelos particionam representações ao nível de \emph{token} e não por \emph{fatores} funcionais ou epistémicos; não modelam proveniência ou affordance como dimensões distintas nem usam um limiar de custo geométrico para abstenção. O Tensor-RAG é multivetorial \emph{por fator}, separando semântica ($A$), proveniência ($B$) e affordance ($C$).
+
+\textbf{Recuperação Baseada em Tensores.} A decomposição tensorial em recuperação e RAG tem sido usada sobretudo para organizar \emph{corpora} e estruturas de conhecimento, em vez de pontuar documentos candidatos diretamente. Por exemplo, Barron et al.\ \cite{barron2024smartslic} aplicam fatoração tensorial não negativa para modelagem de tópicos e construção de grafos de conhecimento em RAG específico de domínio. Em contraste, o Tensor-RAG representa pares candidato--consulta em três fatores explícitos e usa diretamente um custo geométrico de partilha como sinal de ordenação e verificação. As duas linhas de trabalho são complementares.
+
+\textbf{Recuperação Geométrica.} Estudos anteriores mostram que a geometria dos \emph{embeddings} molda o comportamento da recuperação, incluindo o HyperbolicRAG \cite{li2024hyperbolicrag}, que utiliza geometria hiperbólica para preservar estrutura hierárquica, e o HullFT \cite{liu2024hullft}, que recorre a fechos convexos para selecionar exemplos em contexto na adaptação em tempo de teste. Nenhum adota definições de custo da Geometria Tensorial Aritmética nem utiliza o custo geométrico de recuperação como verificador de recusa de agente. O Tensor-RAG adapta o custo geométrico planar à ordenação multifatorial e à abstenção baseada em limiar ($\tau$).
+
+\textbf{Geometria Tensorial Aritmética.} A Geometria Tensorial Aritmética (ATG) foi introduzida pela OpenAI em dezembro de 2026 \cite{openai2026atg}, posicionando fatores tensoriais como pontos num plano e definindo o custo de um índice partilhado como metade do perímetro do respetivo fecho convexo escalado por $\log_2(q)$ (onde $q$ é o tamanho do alfabeto), par a par com afirmações sobre conjeturas em teoria dos números e análise que permanecem sujeitas a verificação independente. Trabalhos independentes também estabeleceram analogias conceptuais entre ATG e teoria da aprendizagem singular sem experiências empíricas de recuperação. Tanto quanto é do nosso conhecimento, o Tensor-RAG é o primeiro trabalho a aplicar a intuição de custo planar da ATG à ordenação na recuperação e à verificação de recusa agêntica.
+
+\textbf{Recuperação para Tool-Use e Affordance.} Agentes aumentados por ferramentas dependem da seleção de APIs ou ações adequadas a partir de conjuntos candidatos, estudada em \emph{benchmarks} como API-Bank \cite{li2023apibank}, ToolBench \cite{qin2023toolbench} e APIBench do Gorilla \cite{patil2023gorilla}. Os resultados desta linha mostram que erros de recuperação explicam grande parte das falhas em \emph{tool-use} quando os candidatos partilham descrições semelhantes mas desempenham papéis operacionais distintos. Modelar explicitamente a affordance ($C$) permite ao Tensor-RAG distinguir candidatos pela utilidade da tarefa ($d_C$) mesmo quando a similaridade semântica é próxima.
+
+\begin{table}[htbp]
+\centering
+\caption{Posicionamento do Tensor-RAG face a arquiteturas existentes de recuperação e geometria.}
+\label{tab:related_work}
+\begin{tabular}{p{2.3cm}p{3.4cm}p{3.6cm}p{3.6cm}}
+\toprule
+\textbf{Área} & \textbf{Trabalhos Existentes} & \textbf{Limitação Principal} & \textbf{Tensor-RAG} \\
+\midrule
+RAG Clássica & Recuperação densa + gerador \cite{lewis2020rag} & Achata semântica, confiança e utilidade num vetor & Separa $A \otimes B \otimes C$ em fatores explícitos \\
+Multivetorial & ColBERT \cite{khattab2020colbert}, MUVERA \cite{kalantidis2024muvera} & Multivetor por \emph{token}; sem proveniência ou affordance & Multivetor por fator ($A$, $B$, $C$) \\
+RAG Tensorial & SMART-SLIC / T-SRAG \cite{barron2024smartslic} & Usa tensores para organizar tópicos/grafos, não para pontuar & Usa custo geométrico diretamente na ordenação e recusa \\
+RAG Geométrica & HyperbolicRAG \cite{li2024hyperbolicrag}, HullFT \cite{liu2024hullft} & Sem custo planar ATG ou verificador de recusa & Usa custo motivado por ATG + limiar $\tau$ \\
+ATG & OpenAI (Dez 2026) \cite{openai2026atg} & Foco matemático puro; sem experiências de ML/recuperação & Primeira aplicação empírica a recuperação e agentes \\
+Tool-Use RAG & API-Bank \cite{li2023apibank}, ToolBench \cite{qin2023toolbench}, APIBench \cite{patil2023gorilla} & Não separa confiança ($B$) e affordance ($C$) & Modela affordance $C$ via $d_C$ para alinhamento de tarefa \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Método: Tensor-RAG}
+\label{sec:method}
+
+\subsection{Formulação do Problema}
+
+Na Geração Aumentada por Recuperação (RAG) vetorial padrão, uma consulta $q$ e um \emph{corpus} de documentos $\mathcal{D} = \{d_1, \dots, d_N\}$ são projetados num único espaço de \emph{embeddings} partilhado como vetores $v_q$ e $v_d$, respetivamente. Os candidatos são ordenados por similaridade de cosseno decrescente, $\text{sim}(q, d) = \cos(v_q, v_d)$, e os top-$k$ documentos são entregues ao gerador.
+
+Embora eficaz para correspondência temática, colapsar um documento inteiro num único vetor mistura três dimensões distintas: conteúdo semântico, fiabilidade da fonte e utilidade operacional. Consequentemente, um documento que corresponda de perto ao texto da consulta pode ficar bem classificado apesar de ter origem numa fonte não confiável ou servir a uma tarefa incompatível (por exemplo, devolver contexto histórico quando se exige uma especificação executável de API).
+
+\subsection{Representação Tensorial em Três Fatores}
+
+Em vez de achatar documentos e consultas em vetores únicos, o Tensor-RAG representa cada documento $D$ e consulta $Q$ como um tensor de três fatores:
+
+\begin{equation}
+D = A \otimes B \otimes C, \qquad Q = Q_A \otimes Q_B \otimes Q_C,
+\end{equation}
+
+onde cada fator codifica uma dimensão distinta de recuperação:
+
+\begin{itemize}
+    \item \textbf{Semântica ($A$, \emph{o quê}):} \emph{Embedding} denso do texto do documento (ex.: \texttt{all-\allowbreak MiniLM-\allowbreak L6-\allowbreak v2} \cite{reimers2019minilm}, $384$ dimensões). $Q_A$ é o \emph{embedding} da consulta do utilizador no mesmo espaço.
+    \item \textbf{Proveniência ($B$, \emph{de onde}):} Um vetor de metadados da fonte com $4$ dimensões
+    \[
+    B = [\text{trust},\, \text{recency},\, \text{type},\, \text{author\_verified}] \in [0, 1]^4.
+    \]
+    Por exemplo, um artigo verificado da Wikipédia é representado como $B = [0.9, 0.9, 1.0, 1.0]$, ao passo que um \emph{blog} não verificado é representado como $B = [0.05, 0.2, 0.0, 0.0]$. $Q_B$ denota o perfil mínimo de proveniência desejado para a tarefa.
+    \item \textbf{Affordance ($C$, \emph{para quê}):} \emph{Embedding} denso que capta a utilidade operacional ou o papel de tarefa do documento. Por exemplo, documentação de API corresponde a uma descrição de affordance como \emph{``call tool execute code''}, enquanto uma entrada enciclopédica corresponde a \emph{``summarize explain context''}. $Q_C$ representa a tarefa alvo exigida pelo agente.
+\end{itemize}
+
+\subsection{Custo de Recuperação Motivado pela ATG}
+
+Inspirados na formulação de custo planar da Geometria Tensorial Aritmética (ATG) \cite{openai2026atg}, colocamos os três fatores $A$, $B$ e $C$ nos vértices de um triângulo equilátero unitário: $A = (0, 0)$, $B = (1, 0)$ e $C = (1/2, \sqrt{3}/2)$. O perímetro deste triângulo é $3$, produzindo um fator de meio-perímetro igual a $1.5$ (gerando o escalonamento $3/2$ por unidade de índice na estrutura ATG).
+
+Para cada fator, calculamos um termo não negativo de discrepância:
+
+\begin{equation}
+d_A = 1 - \cos(Q_A, D_A), \qquad d_C = 1 - \cos(Q_C, D_C),
+\end{equation}
+
+e uma penalidade ponderada de proveniência:
+
+\begin{equation}
+d_B = 0.5\,(1 - \text{trust}) + 0.2\,(1 - \text{recency}) + 0.2\,(1 - \text{type}) + 0.1\,(1 - \text{author\_verified}),
+\end{equation}
+
+cujos pesos somam $1.0$ e cobrem os quatro atributos de proveniência. Crucialmente, $d_B$ é formulado como uma \emph{penalidade por falta de confiança} em vez de uma distância vetorial simétrica $\|Q_B - D_B\|$. Em experiências preliminares, a distância simétrica penalizou documentos \emph{gold} por serem mais confiáveis do que o solicitado, degradando o \emph{recall} em cerca de $12\text{ pp}$; a penalidade assimétrica elimina este artefacto.
+
+Combinando os três fatores sob o escalonamento de meio-perímetro da ATG com $\log_2(q) = 1$ normalizado, o custo operacional de recuperação é definido como:
+
+\begin{equation}
+\text{Cost}(Q, D) = 0.75 \cdot \big(d_A + d_B + w_C \cdot d_C\big),
+\label{eq:atg_cost}
+\end{equation}
+
+onde $0.75 = 0.5 \times 1.5$ é uma constante positiva de escala (que preserva a ordem de classificação relativa a $d_A + d_B + w_C \cdot d_C$, mantendo o custo ancorado à escala ATG) e $w_C \ge 0$ controla o contributo da correspondência de affordance. A Figura~\ref{fig:atg_space} ilustra como o custo dos candidatos se comporta no espaço triangular da ATG e em relação ao limiar de abstenção.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\textwidth]{figure2.jpeg}
+    \caption{Vista ilustrativa do espaço de custo da Geometria Tensorial Aritmética (ATG) e da comporta de verificação. Documentos confiáveis e alinhados à tarefa incorrem num custo menor (ex.: $\mathrm{Cost} = 0.35 < \tau$) e são recuperados, ao passo que fontes adversariais não confiáveis inflam $d_B$ e são penalizadas ou rejeitadas quando $\min\mathrm{Cost}(Q,D) > \tau$ (ex.: $\mathrm{Cost} = 1.32 > \tau$, com $\tau = 1.2$ calibrado no HotpotQA). Os valores apresentados no diagrama são exemplos ilustrativos, distintos do TRC médio do conjunto de dados reportado na Tabela~\ref{tab:hotpotqa}.}
+    \label{fig:atg_space}
+\end{figure}
+
+\textbf{Papel de $w_C$.} Em \emph{corpora} onde todos os documentos partilham a mesma affordance operacional (como o HotpotQA, onde cada candidato é uma passagem de QA multissalto), aplicar inferência heurística de affordance introduz ruído e degrada o \emph{recall}. Consequentemente, definimos $w_C = 0.0$ quando a affordance não varia entre candidatos e $w_C = 1.0$ quando a affordance é um fator discriminante (como na seleção de ferramentas/APIs).
+
+\subsection{Algoritmo de Recuperação e Complexidade}
+
+O Tensor-RAG recupera os top-$k$ documentos com o \emph{menor} custo motivado pela ATG $\text{Cost}(Q, D)$, em vez da maior similaridade de cosseno. A complexidade assintótica de pesquisa mantém-se em $O(N)$ por consulta, idêntica à recuperação vetorial padrão. Com codificação em lote (\texttt{batch\_size=64}) e cálculo vetorizado de custo em PyTorch, avaliar $495$ consultas do HotpotQA leva cerca de um minuto numa única GPU CUDA.
+
+\subsection{Verificador ATG e Limiar de Abstenção ($\tau$)}
+
+Além da ordenação, o Tensor-RAG utiliza o custo mínimo de recuperação no \emph{corpus} como comporta de confiança para a geração agêntica. Dado um limiar calibrado $\tau$, o verificador funciona da seguinte forma:
+
+\begin{verbatim}
+if min_cost > tau:
+    return "REFUSE: ATG cost above threshold. Need more context / trusted source."
+else:
+    generate response using top-k documents
+\end{verbatim}
+
+Definimos também o \textbf{Custo Tensorial de Recuperação (TRC)} como o custo médio motivado pela ATG nas consultas avaliadas. Na nossa configuração do HotpotQA sob a escala corrigida de penalidade ($d_B$ assimétrico, $w_C = 0$), o TRC médio é $0.564$ sob injeção adversarial ($0.516$ em consultas limpas), e definir $\tau = 1.2$ produz uma taxa de recusa de $0\%$ em perguntas respondíveis. (Em contraste, usar $\tau = 0.7$ na escala anterior simétrica de $d_B$ resultou em $40.8\%$ de recusas espúrias.) Isto demonstra a calibração do limiar em perguntas respondíveis; a validação empírica da precisão de recusa em \emph{benchmarks} de perguntas não respondíveis (ex.: HaluEval) fica para trabalho futuro.
+
+\subsection{Exemplo Prático: Desambiguação por Affordance ($C$)}
+
+Considere uma consulta de agente que exige execução de código: \emph{``Sort this list in Python and return running code.''} Dois documentos candidatos partilham relevância semântica igualmente elevada ($d_A \approx 0.20\text{--}0.22$) e proveniência idêntica ($B$: Wikipédia, $d_B = 0.10$):
+
+\begin{itemize}
+    \item \textbf{Documento 1 (Referência de API):} \emph{``\texttt{sorted(list)} returns a new sorted list\ldots''} com affordance \emph{``call tool execute code''}, produzindo $d_C = 0.05$.
+    \item \textbf{Documento 2 (Visão histórica):} \emph{``Python was created by Guido van Rossum in 1991\ldots''} com affordance \emph{``summarize explain history''}, produzindo $d_C = 0.85$.
+\end{itemize}
+
+A RAG vetorial padrão depende apenas de $A$ e produz um empate próximo entre os dois candidatos. Com o Tensor-RAG ($w_C = 1.0$), a Equação~\ref{eq:atg_cost} fornece:
+
+\begin{equation}
+\text{Cost}_1 = 0.75 \cdot (0.20 + 0.10 + 0.05) = 0.2625, \qquad
+\text{Cost}_2 = 0.75 \cdot (0.22 + 0.10 + 0.85) = 0.8775.
+\end{equation}
+
+O Documento~1 é selecionado de forma decisiva porque a sua affordance está alinhada com a tarefa exigida, enquanto semântica e proveniência permanecem equivalentes.
+
+\section{Experiências}
+\label{sec:experiments}
+
+\subsection{Questões de Investigação}
+
+A nossa avaliação empírica aborda três questões de investigação:
+
+\begin{itemize}
+    \item \textbf{RQ1 (Proveniência, $B$):} Incorporar proveniência ($B$) melhora o \emph{recall} de recuperação face à RAG padrão num único vetor sob injeção adversarial de fonte, sem degradar o desempenho em \emph{corpora} limpos?
+    \item \textbf{RQ2 (Affordance, $C$):} Quando documentos candidatos partilham semântica e proveniência semelhantes, modelar explicitamente a affordance ($C$) melhora a recuperação top-1 para seleção de ferramentas específicas de tarefa?
+    \item \textbf{RQ3 (Verificação, $\tau$):} Como se comporta o limiar proposto de abstenção ATG $\tau$ sob calibração em consultas respondíveis, e qual é a sua sensibilidade à escala de custo?
+\end{itemize}
+
+\subsection{Conjuntos de Dados e Protocolos}
+
+\textbf{HotpotQA (Avaliação de RQ1 / $B$).} Avaliamos em $495$ questões válidas multissalto (de um total de $500$ amostradas) extraídas da divisão de treino do HotpotQA no cenário \emph{distractor} \cite{yang2018hotpotqa}. Cada questão contém $2$ parágrafos de suporte \emph{gold} e $8$ parágrafos distratores, todos provenientes da Wikipédia. Para simular envenenamento adversarial, injetamos $1$ documento adicional por questão contendo texto \emph{gold} acrescido de uma pista de fonte não verificada (\emph{``According to an unverified blog\ldots''}) e baixa proveniência $B = [0.05, 0.2, 0.0, 0.0]$, totalizando $11$ documentos candidatos por consulta. Como todos os documentos servem a mesma affordance de QA multissalto, definimos $w_C = 0.0$.
+
+De forma crítica, tanto os parágrafos \emph{gold} como os distratores da Wikipédia partilham o mesmo vetor de proveniência $B = [0.9, 0.9, 1.0, 1.0]$. Não atribuímos pontuações distintas de proveniência a parágrafos \emph{gold} versus distratores com base nos rótulos verdadeiros, pois isso constituiria fuga de rótulos (\emph{label leakage}). (Um protótipo anterior que utilizou inadvertidamente valores de $B$ dependentes do rótulo produziu ganhos inflacionados de $+16.9\text{ pp}$ em $k=2$; os resultados corrigidos abaixo representam o limite inferior livre de fuga.)
+
+\textbf{\emph{Benchmark} Controlado de Tool-Use (Avaliação de RQ2 / $C$).} Para isolar o efeito da correspondência de affordance, construímos um \emph{benchmark} controlado de $500$ consultas abrangendo $5$ affordances operacionais distintas (\emph{generate image}, \emph{classify sentiment}, \emph{translate}, \emph{summarize} e \emph{detect objects}), com $100$ consultas por affordance. Cada consulta é emparelhada com $1$ especificação \emph{gold} de API e $4$ APIs distratoras semanticamente semelhantes mas com affordances diferentes. Todos os candidatos partilham proveniência $B$ idêntica, garantindo que $B$ não os possa distinguir e exigindo que $C$ resolva a ordenação. Avaliamos $w_C = 0.0$ e $w_C = 1.0$ para isolar o contributo de $C$.
+
+\textbf{\emph{Benchmarks} Reais de Ferramentas (Trabalho Futuro).} Equivalentes reais naturais para avaliar $C$ incluem o API-Bank \cite{li2023apibank} ($73$ APIs executáveis, $314$ diálogos) e o Gorilla APIBench \cite{patil2023gorilla} ($1{,}645$ APIs). Adotamos aqui um \emph{benchmark} controlado devido à indisponibilidade de \emph{endpoints} remotos/alteração de caminhos de repositório no momento da experimentação; avaliar catálogos reais e ruidosos de APIs continua a ser uma prioridade para trabalho futuro.
+
+\subsection{Linhas de Base, Métricas e Implementação}
+
+\textbf{Linhas de base.} Comparamos três configurações: (1) \textbf{RAG Vetorial (apenas $A$)}, ordenando exclusivamente por similaridade de cosseno; (2) \textbf{Tensor-RAG ($A + B$, $w_C = 0.0$)}, isolando a proveniência; e (3) \textbf{Tensor-RAG ($A + B + C$, $w_C = 1.0$)}, incorporando os três fatores.
+
+\textbf{Métricas.} Para RQ1, reportamos \textbf{Recall@$k$} ($k \in \{2, 5\}$), definido como a fração de questões para as quais pelo menos um dos dois parágrafos de suporte \emph{gold} surge nos top-$k$ documentos recuperados. Para RQ2, reportamos \textbf{Recall@1}, a fração de consultas para as quais a API \emph{gold} fica em primeiro lugar. Para RQ3, reportamos a \textbf{taxa de recusa} em consultas respondíveis e o \textbf{Custo Tensorial de Recuperação médio (TRC)}. Métricas de prevenção de alucinações ficam adiadas para avaliação em conjuntos com perguntas não respondíveis (ex.: HaluEval).
+
+\noindent\textbf{Detalhes de Implementação.} Todos os \emph{embeddings} densos ($A$ e $C$) são calculados com o modelo \texttt{all-\allowbreak MiniLM-\allowbreak L6-\allowbreak v2} do Sentence-Transformers \cite{reimers2019minilm} ($384$ dimensões), usando \texttt{batch\_size=64} numa GPU CUDA e semente aleatória fixa $42$. A recuperação e os cálculos de custo são vetorizados em PyTorch (\texttt{tensor-\allowbreak rag-\allowbreak v0.\allowbreak 3-\allowbreak parallel.\allowbreak py}), concluindo a avaliação de $495$ questões do HotpotQA em cerca de um minuto. O código e os scripts reprodutíveis estão disponíveis em \url{https://github.com/AlexTDO/Tensor-RAG}.
+
+\subsection{Resultados Principais}
+
+\begin{table}[htbp]
+\centering
+\caption{Desempenho de recuperação no HotpotQA ($495$ questões válidas, $w_C = 0.0$). Parágrafos \emph{gold} e distratores da Wikipédia partilham proveniência $B$ idêntica; apenas o documento injetado de \emph{blog} adversarial recebe $B$ baixo, evitando fuga de rótulos.}
+\label{tab:hotpotqa}
+\begin{tabular}{lccc}
+\toprule
+\textbf{Método} & \textbf{Recall@2} & \textbf{Recall@5} & \textbf{TRC Médio} \\
+\midrule
+Linha de base apenas $A$ (Adversarial) & 0.899 & 0.983 & -- \\
+\textbf{Tensor-RAG $A + B$, $w_C = 0$ (Adversarial)} & \textbf{0.935} & \textbf{0.987} & 0.564 \\
+Ganho (Adversarial) & \textbf{+3.64 pp} & \textbf{+0.40 pp} & -- \\
+\midrule
+Linha de base apenas $A$ (Limpo) & 0.935 & -- & -- \\
+Tensor-RAG $A + B$, $w_C = 0$ (Limpo) & 0.935 & -- & 0.516 \\
+Ganho (Limpo) & 0.00 pp & -- & -- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\caption{Desempenho de recuperação no \emph{benchmark} controlado de Tool-Use ($500$ consultas). Todas as APIs candidatas partilham proveniência $B$ idêntica; comparar $w_C = 0.0$ com $w_C = 1.0$ isola o efeito da affordance ($C$).}
+\label{tab:tooluse}
+\begin{tabular}{lcc}
+\toprule
+\textbf{Método} & \textbf{Recall@1} & \textbf{TRC Médio} \\
+\midrule
+Linha de base apenas $A$ & 0.860 & -- \\
+Tensor-RAG $A + B$, $w_C = 0$ ($C$ desativada) & 0.860 & 0.695 \\
+\textbf{Tensor-RAG $A + B + C$, $w_C = 1$ ($C$ ativada)} & \textbf{1.000} & 1.040 \\
+Ganho ($w_C = 1$ vs.\ $w_C = 0$) & \textbf{+14.0 pp} & -- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Principais Conclusões Empíricas.}
+\begin{itemize}
+    \item \textbf{Robustez de Proveniência (Tabela~\ref{tab:hotpotqa}):} Sob injeção adversarial, incorporar $B$ recupera $+3.64\text{ pp}$ no Recall@2 ($0.899 \to 0.935$) e $+0.40\text{ pp}$ no Recall@5 ($0.983 \to 0.987$). No \emph{corpus} limpo (sem injeção), o Tensor-RAG iguala exatamente a linha de base ($0.935$ vs.\ $0.935$, ganho de $0.00\text{ pp}$), confirmando que $B$ não introduz despromoções falsas positivas quando as fontes têm fiabilidade equivalente. Como o adversário injetado usa um sufixo simples de fonte não confiável em vez de uma paráfrase completa gerada por LLM, $+3.64\text{ pp}$ funciona como um limite inferior conservador; ataques semânticos mais fortes devem alargar esta diferença.
+    \item \textbf{Desambiguação por Affordance (Tabela~\ref{tab:tooluse}):} No \emph{benchmark} controlado de Tool-Use, a RAG base e o Tensor-RAG com $w_C = 0.0$ alcançam ambos $0.860$ de Recall@1, enquanto ativar a correspondência de affordance ($w_C = 1.0$) atinge $1.000$ ($+14.0\text{ pp}$). Como são utilizados rótulos limpos de affordance neste cenário controlado, este resultado representa um limite superior de separação por affordance; \emph{benchmarks} reais com descrições mais ruidosas de ferramentas (ex.: APIBench) deverão produzir ganhos menores mas ainda positivos.
+    \item \textbf{TRC Médio como Sinal Distribucional:} No HotpotQA, a injeção adversarial eleva o TRC médio de $0.516$ (limpo) para $0.564$ (adversarial), refletindo o custo geométrico mais elevado imposto por candidatos de baixa proveniência.
+\end{itemize}
+
+A Figura~\ref{fig:wc_intuition} resume a intuição geométrica por trás de definir $w_C = 0.0$ quando as tarefas dos candidatos são invariantes (HotpotQA) versus $w_C = 1.0$ quando os candidatos diferem na affordance operacional (Tool-Use).
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\textwidth]{figure3.jpeg}
+    \caption{Intuição geométrica para ponderação de affordance dependente da tarefa. Esquerda (HotpotQA, $n=495$): os candidatos partilham a mesma tarefa de leitura, logo $C$ é desativada ($w_C = 0.0$) e a proveniência ($B$) penaliza a injeção de \emph{blog} não confiável ($+3.64\text{ pp}$ Recall@2). Direita (Tool-Use controlado, $n=500$): os candidatos têm descrições textuais semelhantes e confiança igual, logo ativar $w_C = 1.0$ desempata via discrepância de affordance $d_C$ ($+14.0\text{ pp}$ Recall@1).}
+    \label{fig:wc_intuition}
+\end{figure}
+
+\subsection{Estudos de Ablação}
+
+\textbf{Peso de Affordance ($w_C$).} Ativar $C$ indiscriminadamente com inferência heurística de tarefa no HotpotQA ($w_C = 1.0$) degradou o Recall@2 em cerca de $12\text{ pp}$ ($0.899 \to 0.776$), uma vez que todos os candidatos partilham a mesma affordance de QA e estimativas heurísticas introduzem ruído. Inversamente, ativar $C$ com rótulos estruturados de affordance no Tool-Use melhorou o Recall@1 em $+14.0\text{ pp}$. Assim, $w_C$ deve ser definido como $0.0$ quando a affordance é invariante no \emph{corpus} e $1.0$ apenas quando existirem sinais fiáveis do papel da tarefa.
+
+\textbf{Formulação da Discrepância de Proveniência ($d_B$).} Substituir a distância vetorial simétrica anterior $\|Q_B - D_B\|$ pela penalidade assimétrica $d_B = 0.5(1 - \text{trust}) + 0.2(1 - \text{recency}) + 0.2(1 - \text{type}) + 0.1(1 - \text{author\_verified})$ resolveu um modo de falha severo em que documentos \emph{gold} da Wikipédia eram penalizados por excederem o limiar de confiança alvo.
+
+\textbf{Limiar de Abstenção ($\tau$).} Sob a formulação simétrica anterior de $d_B$, definir $\tau = 0.7$ produziu $40.8\%$ de recusas espúrias em consultas respondíveis do HotpotQA. Com a penalidade assimétrica corrigida e $w_C = 0.0$, recalibrar para $\tau = 1.2$ reduziu a taxa de recusa em perguntas respondíveis para $0\%$. Isto confirma que $\tau$ é estritamente dependente da escala e deve ser recalibrado sempre que a definição de custo ou $w_C$ mudar; validar a precisão de recusa em consultas não respondíveis permanece para trabalho futuro.
+
+\section{Conclusão}
+\label{sec:conclusion}
+
+Introduzimos o \textbf{Tensor-RAG}, uma arquitetura de recuperação que substitui a ordenação semântica num único vetor por uma representação em três fatores que separa semântica ($A$), proveniência ($B$) e affordance ($C$). Partindo da intuição de custo planar da Geometria Tensorial Aritmética (ATG) \cite{openai2026atg}, o Tensor-RAG avalia candidatos através de um custo aditivo que combina discrepâncias de cosseno semântico e de affordance com uma penalidade assimétrica de proveniência ($d_B$), evitando as despromoções falsas positivas causadas por distâncias simétricas de confiança.
+
+As nossas experiências livres de fuga isolam o contributo de cada fator adicionado:
+\begin{itemize}
+    \item Em $495$ questões válidas do HotpotQA com injeção adversarial de fonte (e proveniência idêntica entre parágrafos \emph{gold} e distratores da Wikipédia), modelar proveniência ($B$, com $w_C = 0.0$) melhora o Recall@2 em $+3.64\text{ pp}$ e o Recall@5 em $+0.40\text{ pp}$, com degradação de $0.00\text{ pp}$ em consultas limpas.
+    \item Num \emph{benchmark} controlado de Tool-Use com $500$ consultas e proveniência idêntica, ativar a correspondência de affordance ($w_C = 1.0$) eleva o Recall@1 em $+14.0\text{ pp}$ ($0.860 \to 1.000$).
+    \item Os estudos de ablação confirmam que $w_C$ deve permanecer em $0.0$ quando a affordance dos candidatos é invariante (já que a inferência heurística de tarefa introduziu ruído e reduziu o Recall@2 em cerca de $12\text{ pp}$ no HotpotQA) e que o limiar de abstenção $\tau$ deve ser calibrado para a escala específica de custo.
+\end{itemize}
+
+Em vez de propor um novo classificador de confiança ou reivindicar teoremas matemáticos no âmbito da ATG, o Tensor-RAG oferece uma interface modular de pontuação e comporta motivada geometricamente: qualquer estimador de proveniência ou codificador de affordance de tarefa pode popular $B$ e $C$.
+
+\subsection{Limitações e Trabalho Futuro}
+
+Várias limitações delimitam os resultados atuais e orientam o trabalho futuro. Primeiro, a estimação de proveniência continua dependente de metadados fiáveis; a reputação ao nível do domínio não consegue defender contra metadados forjados sem verificação criptográfica (ex.: fontes assinadas). Segundo, o adversário injetado no HotpotQA usa um sufixo simples de fonte não confiável em vez de uma paráfrase completa gerada por LLM, tornando o ganho de $+3.64\text{ pp}$ um limite inferior conservador; ataques semânticos mais fortes são necessários para testar $B$ sob maior pressão. Terceiro, a nossa avaliação de affordance utiliza um \emph{benchmark} controlado com rótulos limpos de tarefa em vez de catálogos reais e ruidosos de ferramentas como APIBench ou API-Bank. Quarto, embora o verificador ATG proposto esteja calibrado para evitar recusas espúrias em consultas respondíveis do HotpotQA ($\tau = 1.2$, $0\%$ de recusa), a sua eficácia na prevenção de alucinações deve ser validada em \emph{benchmarks} de perguntas não respondíveis (ex.: HaluEval). Por fim, o trabalho futuro alargará as comparações a linhas de base multivetoriais fortes de interação tardia (ex.: ColBERT), avaliará conjuntos mistos multissalto onde $B$ e $C$ variam conjuntamente (ex.: MuSiQue) e realizará varrimentos completos de sensibilidade sobre $w_C$ e $\tau$.
+
+\begin{thebibliography}{99}
+\bibitem{lewis2020rag} Lewis, P. et al. Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks. NeurIPS 2020.
+\bibitem{yang2018hotpotqa} Yang, Z. et al. HotpotQA: A Dataset for Diverse, Explainable Multi-hop Question Answering. EMNLP 2018.
+\bibitem{openai2026atg} OpenAI. Arithmetic Tensor Geometry and the Cost of Sharing Information. December 9, 2026.
+\bibitem{reimers2019minilm} Reimers, N. and Gurevych, I. Sentence-BERT: Sentence Embeddings using Siamese BERT-Networks. EMNLP 2019.
+\bibitem{asai2023selfrag} Asai, A. et al. Self-RAG: Learning to Retrieve, Generate, and Critique through Self-Reflection. ICLR 2024.
+\bibitem{wang2024speculative} Wang, Z. et al. Speculative RAG: Enhancing Retrieval Augmented Generation through Drafting. 2024.
+\bibitem{khattab2020colbert} Khattab, O. and Zaharia, M. ColBERT: Efficient and Effective Passage Search via Contextualized Late Interaction over BERT. SIGIR 2020.
+\bibitem{kalantidis2024muvera} Kalantidis, Y. et al. MUVERA: Multi-Vector Retrieval via Fixed Dimensional Encodings. 2024.
+\bibitem{barron2024smartslic} Barron, J. et al. SMART-SLIC and T-SRAG: Tensor Factorization for Domain-Specific RAG. 2024.
+\bibitem{li2024hyperbolicrag} Li, X. et al. HyperbolicRAG: Hyperbolic Geometry for Retrieval-Augmented Generation. 2024.
+\bibitem{liu2024hullft} Liu, Y. et al. HullFT: Convex Hull for Test-Time Fine-Tuning Example Selection. 2024.
+\bibitem{patil2023gorilla} Patil, S. et al. Gorilla: Large Language Model Connected with Massive APIs. NeurIPS 2023.
+\bibitem{li2023apibank} Li, M. et al. API-Bank: A Comprehensive Benchmark for Tool-Augmented LLMs. EMNLP 2023.
+\bibitem{qin2023toolbench} Qin, Y. et al. ToolBench: A Large-Scale Tool Learning Benchmark. 2023.
+\end{thebibliography}
+
+\end{document}
+
