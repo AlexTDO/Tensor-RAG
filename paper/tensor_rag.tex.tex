@@ -9,6 +9,8 @@
 \usepackage{array}
 \usepackage{fancyhdr}
 \usepackage{hyperref}
+\usepackage{placeins}
+\usepackage{float}
 
 \pagestyle{fancy}
 \fancyhf{}
@@ -228,9 +230,12 @@ Critically, both gold and distractor Wikipedia paragraphs share the identical pr
 
 \noindent\textbf{Implementation Details.} All dense embeddings ($A$ and $C$) are computed with the \texttt{all-\allowbreak MiniLM-\allowbreak L6-\allowbreak v2} model from Sentence-Transformers \cite{reimers2019minilm} ($384$ dimensions), using \texttt{batch\_size=64} on a CUDA GPU and fixed random seed $42$. Retrieval and cost calculations are vectorized in PyTorch (\texttt{tensor-\allowbreak rag-\allowbreak v0.\allowbreak 3-\allowbreak parallel.\allowbreak py}), completing the $495$-question HotpotQA evaluation in approximately one minute.
 
+\textbf{Code Availability.} The complete source code, figures, and reproduction scripts for all experiments are publicly available at \url{https://github.com/AlexTDO/Tensor-RAG}.
+
+\FloatBarrier
 \subsection{Main Results}
 
-\begin{table}[htbp]
+\begin{table}[H]
 \centering
 \caption{Retrieval performance on HotpotQA ($495$ valid questions, $w_C = 0.0$). Gold and distractor Wikipedia paragraphs share identical provenance $B$; only the injected adversarial blog document receives low $B$, avoiding label leakage.}
 \label{tab:hotpotqa}
@@ -249,7 +254,7 @@ Gain (Clean) & 0.00 pp & -- & -- \\
 \end{tabular}
 \end{table}
 
-\begin{table}[htbp]
+\begin{table}[H]
 \centering
 \caption{Retrieval performance on the controlled Tool-Use benchmark ($500$ queries). All candidate APIs share identical provenance $B$; comparing $w_C = 0.0$ against $w_C = 1.0$ isolates the effect of affordance ($C$).}
 \label{tab:tooluse}
@@ -281,6 +286,7 @@ Figure~\ref{fig:wc_intuition} summarizes the geometric rationale behind setting 
     \label{fig:wc_intuition}
 \end{figure}
 
+\FloatBarrier
 \subsection{Ablation Studies}
 
 \textbf{Affordance Weight ($w_C$).} Enabling $C$ indiscriminately with heuristic task inference on HotpotQA ($w_C = 1.0$) degraded Recall@2 by approximately $12\text{ pp}$ ($0.899 \to 0.776$), because all candidates share the same QA affordance and heuristic estimates introduce noise. Conversely, enabling $C$ with structured affordance labels on Tool-Use improved Recall@1 by $+14.0\text{ pp}$. Thus, $w_C$ should be set to $0.0$ when affordance is invariant across the corpus and $1.0$ only when reliable task-role signals are available.
