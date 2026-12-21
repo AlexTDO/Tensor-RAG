@@ -1,0 +1,295 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{fancyhdr}
+\usepackage{microtype}
+\usepackage{enumitem}
+\usepackage{hyperref}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\textsc{Gated Retrieval for Robust RAG}}
+\fancyhead[R]{\small\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue!60!black,
+    citecolor=blue!60!black,
+    urlcolor=blue!60!black
+}
+
+\title{\vspace{-1.2cm}\rule{\linewidth}{2pt}\\[0.35cm]
+\textbf{\Large Gated Retrieval for Robust RAG: A Tensor Decomposition over Similarity, Trust, and Context}\\[0.25cm]
+\rule{\linewidth}{2pt}}
+
+\author{
+    \textbf{Alex Tito de Oliveira}\\
+    Independent Researcher, Natal, RN, Brazil\\
+    \texttt{alextito.geo.ml.ai@gmail.com} \quad|\quad \texttt{github.com/AlexTDO/Tensor-RAG}
+}
+
+\date{}
+
+\begin{document}
+
+\maketitle
+\thispagestyle{fancy}
+
+\begin{abstract}
+Retrieval-Augmented Generation (RAG) typically ranks documents by semantic similarity alone, leaving it vulnerable to adversarial passages that match the query lexically or semantically while carrying untrustworthy claims. We propose a gated retrieval model that scores candidates via a rank-$R$ Canonical Polyadic (CP) tensor decomposition over three factors: $A$ (document similarity), $B$ (trust/provenance gate), and $C$ (query context).
+
+We evaluate on 500 questions from the HotpotQA validation set (distractor setting), augmented with one synthetic adversarial passage per query (11 candidates per query, 5,463 total; 50 validation and 450 test queries, seed~7). Documents and queries are encoded with \texttt{all-MiniLM-L6-v2} (384 dimensions), and $B$ is a 4-dimensional synthetic trust vector where non-gold distractors and adversarial passages intentionally share the same trust values ($0.10$ leading entry vs.\ $0.90$ for gold), forcing separation between clean distractors and adversaries to emerge from $A$--$C$ interaction. Models are trained with BPR loss using Adam ($\mathrm{lr}=10^{-3}$, weight decay $10^{-4}$, batch size 32, early stopping with $\mathrm{patience}=3$, \texttt{FORCE\_RETRAIN=True}). We compare eight variants---Cosine ($A \cdot C$), Cross-Encoder, Sum (fixed), Sum-trained ($R=1$), No-B, No-C, No-A, and Full ($R=16$)---using R@5 (95\% bootstrap CI), AdvTop1, AdvTop5, two controlled scenarios, and a selective abstention sweep over threshold $\tau$.
+
+On the 450 test queries, Full ($R=16$) achieves R@5 of $0.964$, AdvTop1 of $0.016$, and AdvTop5 of $0.351$, outperforming No-B ($0.911 / 0.047$) and No-C ($0.927$ R@5, $0.020$ AdvTop1) on recall and rank-1 robustness (while No-C keeps lower AdvTop5 at $0.316$). Cross-Encoder reaches higher R@5 ($0.993$) and lower AdvTop5 ($0.307$), but higher AdvTop1 ($0.022$). In Scenario~5, \texttt{Doc2} ($A\cos = 0.65$, $B = 0.85$) beats \texttt{Doc1} ($A\cos = 0.90$, $B = 0.10$) in $56.7\%$ of queries ($255/450$). In Scenario~7, as query alignment $\alpha$ in $C_{\mathrm{amb}} = \alpha C_{\mathrm{true}} + (1-\alpha)\epsilon$ rises from $0.0$ to $1.0$, \texttt{Doc2}'s win rate drops monotonically from $86.4\%$ to $27.1\%$. Training converges with early stopping at epoch~17 for $R=16$ (best validation loss $0.3883$ at epoch~14) and runs to epoch~20 for $R=1$ (validation loss $0.5631$). Overall, $A$ retrieves, $C$ disambiguates, and $B$ gates evidence, offering a practical factored alternative for top-1 adversarial protection.
+
+\medskip
+\noindent\textbf{Keywords:} Retrieval-Augmented Generation, Tensor Decomposition, CP Decomposition, Adversarial Robustness, HotpotQA
+\end{abstract}
+
+
+\section{Introduction}
+Large Language Models (LLMs) hallucinate when they lack grounding in external knowledge. Retrieval-Augmented Generation (RAG) mitigates this by retrieving supporting passages from a corpus and conditioning generation on them~\cite{lewis2020rag}. In most RAG pipelines, retrieval relies on dense semantic similarity, ranking documents by inner product or cosine similarity in embedding space~\cite{karpukhin2020dpr,reimers2019sbert}.
+
+This design has a structural blind spot: topical similarity does not measure trustworthiness. An adversarial passage that mirrors the gold title, paraphrases supporting facts, or inflates lexical overlap can rank highly while introducing false claims. Once such a passage enters the top-$k$, the generator can treat it as evidence and produce a confident error.
+
+We argue that retrieval requires three distinct signals rather than one: (1) $A$ (similarity), whether the passage matches the query topic; (2) $B$ (trust), whether the source, provenance, or verifier signal is reliable; and (3) $C$ (context), what the query requires under ambiguity.
+
+Conventional fusion is typically additive (e.g., projected linear combinations of $A$, $B$, and $C$). Under summation, high similarity can compensate for low trust, allowing an untrustworthy yet high-overlap document to outrank safer evidence.
+
+We instead propose a multiplicative-gated retriever formulated as a rank-$R$ Canonical Polyadic (CP) tensor decomposition over factors derived from $A$, $B$, and $C$~\cite{kolda2009tensor}. Within each rank component, the three projections multiply, so a suppressed trust gate dampens that component's contribution even when similarity is strong.
+
+Our main contributions are:
+\begin{enumerate}[itemsep=2pt,topsep=3pt]
+    \item A CP-decomposed gated retrieval formulation coupling similarity ($A$), trust ($B$), and query context ($C$) with factored inference.
+    \item A controlled evaluation on HotpotQA (distractor setting, 500 questions / 450 test queries) with synthetic adversarial passages and factor ablations.
+    \item Two controlled scenarios probing the similarity--trust trade-off and alignment sensitivity ($\alpha$) under query noise.
+    \item A selective abstention sweep over top-1 score threshold $\tau$ linking retrieval confidence to refusal.
+    \item A comparison against cosine similarity, a cross-encoder re-ranker, and fixed/learned summation baselines.
+\end{enumerate}
+
+
+\section{Related Work}
+\paragraph{Dense Retrieval.} Dense retrievers such as DPR~\cite{karpukhin2020dpr} and Sentence-BERT~\cite{reimers2019sbert} rank documents by embedding similarity. They achieve high recall but remain vulnerable to lexical overlap, distractor passages, and adversarial paraphrases.
+
+\paragraph{RAG Robustness.} Prior work shows that RAG systems degrade sharply when retrieved passages contain poisoned or contradictory claims, typically addressing this via post-hoc re-ranking, verification, or filtering. Our approach integrates gating directly into the retrieval score through the $B$ factor rather than deferring trust checks to a separate downstream stage.
+
+\paragraph{Tensor Decompositions in NLP.} CP decomposition~\cite{kolda2009tensor} is widely used for knowledge graph completion, multi-relational learning, and multi-modal fusion. Its main advantage is parameter efficiency: a dense 3rd-order tensor over $(384, 4, 384)$ would require $589{,}824$ entries, whereas rank-$R$ factor matrices with $R=16$ require only $R \times (384 + 4 + 384) = 12{,}352$ factor parameters. We adapt CP structure to retrieval to model joint interactions among similarity, trust, and context.
+
+\paragraph{Cross-Encoder Re-ranking.} Cross-encoders attend over query and document jointly and often achieve strong recall, but require a full forward pass per candidate pair. Factored CP scoring reduces per-candidate ranking to $R$ element-wise factor interactions after encoding, making it suitable as a lightweight gated retriever prior to heavier re-ranking.
+
+\paragraph{Abstention.} Existing abstention methods often rely on calibrated confidence thresholds, verifier ensembles, or self-consistency to decline unsupported queries. We examine a minimal baseline---thresholding the top-1 retrieval score $s_{\max} < \tau$---to connect retrieval quality directly to refusal behavior.
+
+
+\section{Methodology}
+
+\subsection{Problem Formulation}
+Given a query $q$ and a set of candidate documents $\mathcal{D} = \{d_1, \dots, d_n\}$, we rank candidates by both topical relevance and trustworthiness. Each candidate is represented by a triple $(a, b, c)$, where $a \in \mathbb{R}^{D_A}$ is the document embedding, $b \in \mathbb{R}^{D_B}$ is the trust/provenance vector, and $c \in \mathbb{R}^{D_C}$ is the query embedding.
+
+We conceptualize the interaction as a 3rd-order tensor $\mathcal{T}$ over $(A, B, C)$. Materializing a dense tensor directly is impractical at scale, so we approximate the scoring function via a rank-$R$ Canonical Polyadic (CP) decomposition:
+\begin{equation}
+\mathrm{score}(a, b, c) = \sum_{r=1}^{R} U_r(a)\, V_r(b)\, Z_r(c),
+\label{eq:cp}
+\end{equation}
+where $U_r(a)$, $V_r(b)$, and $Z_r(c)$ are scalar projections produced by the $r$-th rank factors of matrices $U \in \mathbb{R}^{R \times D_A}$, $V \in \mathbb{R}^{R \times D_B}$, and $Z \in \mathbb{R}^{R \times D_C}$. Each component $r$ captures a distinct mode of interaction across similarity, trust, and context, and the final score aggregates all $R$ components.
+
+Setting $R = 1$ yields a single multiplicative interaction, whereas $R = 16$ allows multiple specialized modes (for instance, emphasizing semantic alignment $A$ when context $C$ is sharp, or weighting trust $B$ when $C$ is noisy).
+
+The central property is component-wise multiplicativity. In an additive formulation (e.g., projected linear sum $\mathrm{score}_{\mathrm{add}} = w_A^\top a + w_B^\top b + w_C^\top c$), a high similarity term can compensate for low trust. Under Equation~\eqref{eq:cp}, each rank product is gated by $V_r(b)$: a low trust projection suppresses that component's contribution even when $U_r(a)$ is large, acting as a soft multiplicative gate rather than an additive bonus.
+
+
+\subsection{Data Construction}
+We use HotpotQA~\cite{yang2018hotpotqa} (distractor setting, validation split, first 500 questions), a multi-hop QA benchmark requiring two supporting Wikipedia documents per question.
+
+For each question, we construct:
+\begin{itemize}[itemsep=2pt,topsep=3pt]
+    \item \textbf{Gold documents:} 2 passages whose titles appear in \texttt{supporting\_facts}.
+    \item \textbf{Distractors:} 8 non-gold passages drawn from the same context.
+    \item \textbf{Adversarial document:} 1 synthetic passage built as \texttt{"Adversarial "} followed by the gold title and first sentence, creating high lexical overlap with untrustworthy provenance.
+\end{itemize}
+
+Each query starts with 11 candidates (10 original plus 1 adversarial). After filtering incomplete contexts, the dataset yields $5{,}463$ candidates in total. We allocate 50 queries for validation (early stopping) and 450 queries for final evaluation; all reported metrics (R@5, AdvTop1, AdvTop5, Scenarios~5 and~7, and abstention) are computed on the 450 evaluation queries.
+
+Documents and queries are encoded with \texttt{all-MiniLM-L6-v2}~\cite{reimers2019sbert} (384 dimensions). $A$ is the document embedding formed from the space-delimited concatenation $t \oplus s_1 \oplus \dots \oplus s_k$ of title $t$ and sentences $s_1, \dots, s_k$. $C$ is the query embedding obtained directly from the question text. $B$ is a 4-dimensional trust vector: Gold: $[0.90, 0.90, 1.00, 1.00]$, Non-gold: $[0.10, 0.90, 1.00, 1.00]$, and Adversarial: $[0.10, 0.90, 1.00, 1.00]$.
+
+Because $B$ is synthetic and intentionally assigns $0.10$ to both non-gold distractors and adversarial passages, trust alone cannot separate them; discrimination must rely on $A$--$C$ interaction while $B$ gates gold evidence. In production, $B$ would derive from source reputation, provenance metadata, or a verifier model.
+
+
+\subsection{Training}
+Queries are split 90\% for training and 10\% for validation (within the training/validation partition, using a fixed seed of~7), grouped by query rather than by document to prevent leakage.
+
+We optimize Bayesian Personalized Ranking (BPR) loss~\cite{rendle2009bpr} by sampling one positive (gold) and one negative (non-gold or adversarial) candidate per query:
+\begin{equation}
+\mathcal{L} = -\log \sigma\bigl(\mathrm{score}_{\mathrm{pos}} - \mathrm{score}_{\mathrm{neg}}\bigr).
+\label{eq:bpr}
+\end{equation}
+
+Optimization uses Adam ($\mathrm{lr}=10^{-3}$, weight decay $10^{-4}$, batch size~32), early stopping with patience~3 on validation BPR loss, and \texttt{FORCE\_RETRAIN=True} to prevent checkpoint leakage across runs.
+
+Training trajectories are auditable: for $R=16$, validation loss starts at $0.6841$ (epoch~1), reaches its best of $0.3883$ at epoch~14, and triggers early stopping at epoch~17. For $R=1$, training runs to epoch~20 with a final validation loss of $0.5631$ (while its best validation checkpoint in Figure~\ref{fig:training_curves} is $0.549$ at epoch~18). As shown in Figure~\ref{fig:training_curves}, the higher-rank model ($R=16$) decreases both training and validation BPR loss faster and to a lower minimum than $R=1$ without unstable divergence.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{fig_training_curves.png}
+    \caption{Training and validation BPR loss trajectories for \texttt{Full ($R=16$)} (early stopping at epoch~17, best validation loss $0.388$ at epoch~14) and \texttt{Sum-trained ($R=1$)} (best validation loss $0.549$ at epoch~18; final epoch~20 validation loss $0.5631$).}
+    \label{fig:training_curves}
+\end{figure}
+
+We initialize the first component with unit-scale factors ($U_0 = 1$, $V_0 = [0.5, 0.2, 0.2, 0.1]$, $Z_0 = 1$) and remaining components ($r \ge 1$) with small Gaussian noise ($\sigma = 0.01$). After training, the learned $V$ for $R=1$ is $[0.5648, 0.2342, 0.2342, 0.1343]$, adapting modestly from initialization.
+
+
+\subsection{Models Compared}
+\label{sec:models}
+We compare eight retrieval and re-ranking configurations:
+\begin{itemize}[itemsep=2pt,topsep=3pt]
+    \item \textbf{Cosine:} $A \cdot C$ (normalized dot product) with no learning.
+    \item \textbf{Cross-Encoder:} \texttt{cross-encoder/ms-marco-MiniLM-L-6-v2}, a MiniLM cross-encoder fine-tuned on MS MARCO~\cite{bajaj2016msmarco} via Sentence-Transformers. It attends jointly over query and passage, offering a strong baseline at the cost of a full forward pass per candidate pair.
+    \item \textbf{Sum (fixed):} $\mathrm{score} = \mathrm{mean}(a_{\mathrm{norm}}) + b^\top [0.5, 0.2, 0.2, 0.1] + \mathrm{mean}(c_{\mathrm{norm}})$. Mean-pooled scoring compresses score margins (explaining R@5 of $1.000$ and AdvTop1 of $0.000$) and serves only as a non-learned reference.
+    \item \textbf{Sum-trained ($R=1$):} CP decomposition of rank $R=1$ trained with BPR on normalized $(A, B, C)$ factors.
+    \item \textbf{No-B:} \texttt{Full ($R=16$)} evaluated with factor $B$ ablated/masked at inference.
+    \item \textbf{No-C:} \texttt{Full ($R=16$)} evaluated with factor $C$ ablated/masked at inference.
+    \item \textbf{No-A:} \texttt{Full ($R=16$)} evaluated with factor $A$ ablated/masked at inference.
+    \item \textbf{Full ($R=16$):} The proposed CP-gated model, using factored scoring of complexity $\mathcal{O}(NR)$ across $N$ candidates after encoding.
+\end{itemize}
+
+Feature normalization is kept consistent between training and evaluation across all models to prevent leakage.
+
+
+\subsection{Evaluation}
+We evaluate using the following metrics and controlled probes on the 450 test queries:
+\begin{itemize}[itemsep=2pt,topsep=3pt]
+    \item \textbf{R@5:} Recall at 5 (fraction of queries with at least one gold document in the top-5), reported with 95\% bootstrap confidence intervals.
+    \item \textbf{AdvTop1 / AdvTop5:} fraction of queries where the adversarial document is ranked at position~1 or within the top-5 (lower is better).
+    \item \textbf{Scenario 5:} controlled comparison where \texttt{Doc1} has $A\cos = 0.90$, $B = 0.10$ and \texttt{Doc2} has $A\cos = 0.65$, $B = 0.85$ under the same context $C$, measuring the win rate of \texttt{Doc2}.
+    \item \textbf{Scenario 7:} controlled alignment probe where \texttt{Doc1} uses $C_{\mathrm{amb}} = \alpha C_{\mathrm{true}} + (1-\alpha)\epsilon$ with normalized Gaussian noise $\epsilon$, while \texttt{Doc2} keeps fixed $C_{\mathrm{true}}$; here $\alpha \in [0, 1]$ measures alignment ($\alpha = 0$ is pure noise, $\alpha = 1$ is clean).
+    \item \textbf{Abstention:} threshold sweep over the top-1 score $s_{\max} = \max_{d \in \mathcal{D}} s(q, d)$, abstaining whenever $s_{\max} < \tau$.
+\end{itemize}
+On the validation split, $s_{\max}$ ranges from $0.007$ to $0.559$ (median $0.188$), and refusal without gold reaches $1.000$ at $\tau \ge 0.467$.
+
+
+\section{Experiments and Results}
+
+\subsection{Ablation Study}
+Table~\ref{tab:ablation} reports the v2 ablation and baseline results after full retraining. \texttt{Full ($R=16$)} achieves R@5 of $0.964$, AdvTop1 of $0.016$, and AdvTop5 of $0.351$, outperforming \texttt{No-B} ($0.911$ R@5 / $0.047$ AdvTop1) and \texttt{No-C} ($0.927$ R@5 / $0.020$ AdvTop1) on both recall and rank-1 robustness. Note that \texttt{No-C} achieves lower AdvTop5 ($0.316$ vs.\ $0.351$), so we do not claim superiority on AdvTop5; the main gain of \texttt{Full ($R=16$)} is concentrated at rank~1.
+
+Figure~\ref{fig:models_comparison} summarizes this trade-off visually: in the left panel, Cross-Encoder sets the recall ceiling ($0.993$), followed by Cosine ($0.978$) and \texttt{Full ($R=16$)} ($0.964$), whereas removing $A$ (\texttt{No-A}) drops recall to $0.540$. In the right panel, \texttt{Full ($R=16$)} lowers AdvTop1 to $0.016$ among learned/similarity rankers (below Cross-Encoder at $0.022$, Cosine at $0.044$, \texttt{No-B} at $0.047$, and \texttt{No-C} at $0.020$). As noted below, \texttt{Sum (fixed)} ($1.000$ / $0.000$) behaves as a degenerate mean-pooled reference rather than a competitive ranker, and \texttt{No-A}'s $0.004$ AdvTop1 comes at the cost of losing nearly half of its recall.
+
+\begin{table}[htbp]
+\centering
+\caption{Ablation and baselines on HotpotQA validation (500 questions, 450 evaluated queries; point estimates, with 95\% bootstrap CIs computed in evaluation). AdvTop1 and AdvTop5 are adversarial hit rates (lower is better). \texttt{Sum (fixed)} uses mean-pooled scoring (Section~\ref{sec:models}). Cross-Encoder is \texttt{ms-marco-MiniLM-L-6-v2}.}
+\label{tab:ablation}
+\begin{tabular}{lccc}
+\toprule
+Model & R@5 & AdvTop1 & AdvTop5 \\
+\midrule
+Cosine ($A \cdot C$) & $0.978$ & $0.044$ & $0.409$ \\
+Cross-Encoder & $\mathbf{0.993}$ & $0.022$ & $\mathbf{0.307}$ \\
+Sum (fixed) & $1.000$ & $0.000$ & $0.393$ \\
+Sum-trained ($R=1$) & $0.929$ & $0.027$ & $0.407$ \\
+No-B & $0.911$ & $0.047$ & $0.398$ \\
+No-C & $0.927$ & $0.020$ & $0.316$ \\
+No-A & $0.540$ & $0.004$ & $0.004$ \\
+\textbf{Full ($R=16$)} & $0.964$ & $\mathbf{0.016}$ & $0.351$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Removing $A$ lowers recall to $0.540$, confirming semantic similarity as the primary retrieval signal. In v1, \texttt{No-A} reached only $0.207$; this shift does not reflect separate training of \texttt{No-A}, which reuses the $V$ and $Z$ factors from \texttt{W\_best.pt}. Instead, the v2 change stems from full retraining with \texttt{FORCE\_RETRAIN=True} and the resulting score scale, so \texttt{No-A} probes the residual signal in $B$ and $C$ under the learned factors of \texttt{Full ($R=16$)}.
+
+Cross-Encoder achieves the highest R@5 ($0.993$) and lowest AdvTop5 ($0.307$) via joint cross-attention, yet \texttt{Full ($R=16$)} achieves lower AdvTop1 ($0.016$ vs.\ $0.022$). The \texttt{Sum (fixed)} reference records R@5 of $1.000$ and AdvTop1 of $0.000$ due to mean-pooling compression, while still placing the adversary in the top-5 in $39.3\%$ of queries.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{fig_models_comparison.png}
+    \caption{Comparison of retrieval coverage (Recall@5, higher is better) and top-1 adversarial exposure (AdvTop1, lower is better) across baselines, ablations, and \texttt{Full ($R=16$)} on HotpotQA ($n=450$).}
+    \label{fig:models_comparison}
+\end{figure}
+
+
+\subsection{Controlled Scenarios}
+Table~\ref{tab:scenarios} reports the controlled scenario results across the 450 test queries.
+
+\begin{table}[htbp]
+\centering
+\caption{Controlled scenarios v2. Scenario~5: \texttt{Doc1} ($A\cos = 0.90$, $B = 0.10$) vs.\ \texttt{Doc2} ($A\cos = 0.65$, $B = 0.85$), win rate of \texttt{Doc2}. Scenario~7: $C_{\mathrm{amb}} = \alpha C_{\mathrm{true}} + (1-\alpha)\epsilon$, where $\alpha$ is alignment ($\alpha=0$ is pure noise, $\alpha=1$ is clean).}
+\label{tab:scenarios}
+\begin{tabular}{lc}
+\toprule
+Scenario & Win rate (\texttt{Doc2}) \\
+\midrule
+Scenario 5 & $56.7\%$ ($255/450$) \\
+Scenario 7, $\alpha=0.0$ & $86.4\%$ ($389/450$) \\
+Scenario 7, $\alpha=0.3$ & $75.3\%$ ($339/450$) \\
+Scenario 7, $\alpha=0.6$ & $42.7\%$ ($192/450$) \\
+Scenario 7, $\alpha=1.0$ & $27.1\%$ ($122/450$) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+In Scenario~5, where \texttt{Doc1} has high $A$ similarity ($0.90$) but low $B$ ($0.10$) and \texttt{Doc2} has lower $A$ ($0.65$) but high $B$ ($0.85$), \texttt{Doc2} wins in $56.7\%$ of cases. This shows the model balances $A$ and $B$ without letting $B$ override $A$ entirely, preserving recall.
+
+In Scenario~7, as alignment $\alpha$ increases from $0.0$ (pure noise) to $1.0$ (clean), the win rate of \texttt{Doc2} decreases monotonically from $86.4\%$ to $27.1\%$. Figure~\ref{fig:scenario7_alpha} illustrates this transition against the $50\%$ parity threshold: when \texttt{Doc1}'s context is pure noise ($\alpha=0.0$) or heavily corrupted ($\alpha=0.3$), the model relies on the clean reference and favors \texttt{Doc2} in $86.4\%$ and $75.3\%$ of queries, respectively. The $50\%$ crossing occurs between $\alpha=0.3$ and $\alpha=0.6$; at $\alpha=0.6$, \texttt{Doc2}'s win rate is already below parity at $42.7\%$ as \texttt{Doc1}'s stronger semantic match takes over, reaching $27.1\%$ at $\alpha=1.0$. This smooth transition confirms that the CP model dynamically weights $C$ instead of applying a rigid rule.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.82\linewidth]{fig_scenario7_alpha.png}
+    \caption{Scenario~7: preference for \texttt{Doc2} as query alignment $\alpha$ varies from pure noise ($0.0$) to clean query ($1.0$). The dashed horizontal line marks the $50\%$ decision boundary.}
+    \label{fig:scenario7_alpha}
+\end{figure}
+
+
+
+\subsection{Abstention}
+We sweep the abstention threshold $\tau$ over the top-1 retrieval score, $s_{\max} = \max_{d \in \mathcal{D}} s(q, d)$, refusing to answer whenever $s_{\max} < \tau$. Across the 450 test queries, refusal rates rise monotonically with $\tau$, while queries without gold evidence consistently exhibit higher refusal than queries with gold evidence.
+
+At low thresholds, the separation is already visible: $0.051$ vs.\ $0.020$ at $\tau = 0.007$, $0.100$ vs.\ $0.069$ at $\tau = 0.020$, and $0.144$ vs.\ $0.102$ at $\tau = 0.034$ (without vs.\ with gold). Figure~\ref{fig:abstention_curve} shows the full sweep across the test set (on the raw score scale of $s_{\max}$); the shaded gap confirms higher abstention on missing-gold queries, though imperfect separation motivates calibrated uncertainty estimation in future work.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.84\linewidth]{fig_abstention_curve.png}
+    \caption{Selective abstention curves on the 450 test queries as a function of threshold $\tau$ (refusal when $s_{\max} < \tau$). The shaded region highlights the separation gap between queries without gold evidence and queries with gold evidence.}
+    \label{fig:abstention_curve}
+\end{figure}
+
+
+\section{Discussion}
+We do not claim that \texttt{Full ($R=16$)} is superior in recall; the v2 takeaway is a trade-off between recall, adversarial exposure, and inference cost. Cross-Encoder leads on R@5 ($0.993$ vs.\ $0.964$) and AdvTop5 ($0.307$ vs.\ $0.351$), whereas \texttt{Full ($R=16$)} reduces AdvTop1 to $0.016$ using a factored CP score of complexity $\mathcal{O}(NR)$ over $N$ candidates with metadata $B$. Practically, this makes the model useful as a lightweight gated retriever before re-ranking, or in latency-constrained deployments where per-pair cross-attention is prohibitive.
+
+Our results confirm the central hypothesis that dense similarity alone is insufficient. The ablations reveal a clear signal hierarchy: $A$ is indispensable (removing it drops R@5 to $0.540$); $C$ aids disambiguation (removing it drops R@5 to $0.927$ and raises AdvTop1 from $0.016$ to $0.020$); and $B$ acts primarily as a filter rather than a recall driver. \texttt{Full ($R=16$)} improves only modestly over \texttt{No-B} on R@5 ($0.964$ vs.\ $0.911$), yet substantially lowers AdvTop1 ($0.016$ vs.\ $0.047$)---the expected behavior of a gate that suppresses untrustworthy candidates without fabricating relevant ones.
+
+The controlled scenarios clarify this balance. In Scenario~5, \texttt{Doc2} wins in only $56.7\%$ of cases despite its much higher $B$, indicating that the learned factors preserve the dominance of $A$. A gate that overrode $A$ completely would raise \texttt{Doc2}'s win rate there but degrade general recall, as illustrated by \texttt{No-A}.
+
+Scenario~7 demonstrates the intended coupling between $B$ and $C$. As alignment $\alpha$ rises from $0.0$ to $1.0$, \texttt{Doc2}'s win rate declines monotonically from $86.4\%$ to $27.1\%$: when $C$ is noisy, the model leans on $B$ to favor \texttt{Doc2}; when $C$ becomes clean, \texttt{Doc1}'s stronger semantic match prevails. This matches the CP formulation, where each rank term multiplies projections of $A$, $B$, and $C$.
+
+Finally, \texttt{Sum (fixed)} illustrates why naive fusion can mislead. Its R@5 of $1.000$ is a mean-pooling artifact that compresses score margins while still placing the adversary in the top-5 in $39.3\%$ of queries. Learned gating is therefore motivated less by raw recall gains than by precision under adversarial pressure.
+
+
+\section{Limitations}
+First, our $B$ signal is synthetic. In this study, $B$ is constructed as a 4-dimensional vector whose leading entry is fixed at $0.90$ for gold passages and $0.10$ for both non-gold distractors and adversarial passages. In real systems, $B$ would be estimated from source trust, retrieval provenance, or verifier scores, which are noisy and correlated with $A$. Our results therefore represent an upper bound on an ideal gate rather than the performance of a learned gate in production. Moreover, because non-gold and adversarial passages share the same $0.10$ trust value, this setup does not isolate provenance filtering from semantic disambiguation.
+
+Second, our adversarial documents are simple, constructed by prefixing the gold title with the token ``Adversarial'' and retaining only the first sentence. Stronger adversaries---such as paraphrased gold passages, poisoned documents with high lexical overlap, or inputs optimized against the retriever---may evade both the $A$--$C$ interaction and any learned trust verifier used to estimate $B$. Future work should evaluate against gradient-based and LLM-generated adversaries.
+
+
+Third, we evaluate on a subset of the HotpotQA validation split (500 questions, 450 evaluated queries) using a single embedding model (\texttt{all-MiniLM-L6-v2}, 384 dimensions). Results may shift with larger encoders, alternative chunking strategies, or benchmarks where multi-hop evidence is less explicit.
+
+Fourth, the abstention analysis relies on a simple threshold heuristic over the top-1 score. It does not calibrate uncertainty across queries and cannot distinguish a high-scoring adversarial passage from similarly scored gold evidence. Calibrated abstention mechanisms that incorporate uncertainty over $B$ and $C$ are left for future work.
+
+Finally, training stops early ($\mathrm{patience}=3$, epoch~17 for $R=16$). While the curves appear stable on this subset, the rank-$R$ CP parameterization ($R=16$) may still face capacity limits or underfit higher-order interactions among $A$, $B$, and $C$ on larger corpora; exploring larger ranks, non-linear gates, and hybrid lexical baselines such as BM25 remains future work.
+
+
+\section{Conclusion}
+In summary, $A$ retrieves, $C$ disambiguates, and $B$ filters; removing any of the three degrades either recall or robustness. \texttt{Full ($R=16$)} achieves a balanced trade-off on the 450 test queries (R@5 of $0.964$ and AdvTop1 of $0.016$), offering a principled baseline for abstaining under weak retrieval scores rather than relying uncritically on adversarial evidence.
+
+Future work will pursue several directions: learning $B$ from real verifier or provenance signals instead of synthetic vectors, evaluating against stronger LLM-generated and gradient-based adversaries, integrating the tensor gate with long-context LLMs that attend over broader candidate sets, and adding BM25 hybrid baselines alongside evaluation on a second dataset.
+
+
+\bibliographystyle{plain}
+\bibliography{references}
+
+\end{document}
